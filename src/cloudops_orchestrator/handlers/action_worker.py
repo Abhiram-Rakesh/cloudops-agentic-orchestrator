@@ -112,7 +112,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     from cloudops_orchestrator.checkpoint.factory import get_checkpointer
     from cloudops_orchestrator.config import load_settings
     from cloudops_orchestrator.integrations.github_client import GithubClient
-    from cloudops_orchestrator.llm.factory import get_reasoning_model
+    from cloudops_orchestrator.llm.factory import get_reasoning_model, load_llm_api_key
     from cloudops_orchestrator.llm.tracing import enable_tracing, flush_tracing
     from cloudops_orchestrator.models.enums import ActionType
     from cloudops_orchestrator.policy.config import (
@@ -141,10 +141,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     github_client = GithubClient(
         token=github_token, owner=settings.github.owner, repo=settings.github.repo
     )
-    anthropic_api_key = ssm.get_parameter(
-        Name=f"{settings.storage.parameter_prefix}/anthropic_api_key",
-        WithDecryption=True,  # gitleaks:allow
-    )["Parameter"]["Value"]
+    anthropic_api_key = load_llm_api_key(
+        settings.llm, ssm, parameter_prefix=settings.storage.parameter_prefix
+    )
     langsmith_api_key = ssm.get_parameter(
         Name=f"{settings.storage.parameter_prefix}/langsmith_api_key",
         WithDecryption=True,  # gitleaks:allow
@@ -172,7 +171,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         plan,
         settings=settings,
         github_client=github_client,
-        llm_model=get_reasoning_model(settings.llm, api_key=anthropic_api_key),
+        llm_model=get_reasoning_model(
+            settings.llm, api_key=anthropic_api_key, region_name=settings.aws.region
+        ),
         ssm_client=remediation_ssm_client,
         table=table,
         protected_resources=load_protected_resources(),

@@ -1,4 +1,4 @@
-"""Structured LLM calls against the Anthropic chat model.
+"""Structured LLM calls against the configured chat model (Anthropic or Bedrock).
 
 Every call: renders already-masked prompt text through
 ``with_structured_output`` (one repair retry on schema-validation failure,
@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from cloudops_orchestrator.llm.budget import BudgetTracker
-from cloudops_orchestrator.llm.factory import invoke_with_retry
+from cloudops_orchestrator.llm.factory import build_system_message, invoke_with_retry
 from cloudops_orchestrator.normalize.masking import Masker
 
 MAX_STRUCTURED_ATTEMPTS = 2  # one initial call + one repair retry
@@ -68,11 +68,9 @@ def call_structured[T: BaseModel](
     budget: BudgetTracker | None = None,
     masker: Masker | None = None,
 ) -> T:
-    from langchain_core.messages import HumanMessage, SystemMessage
+    from langchain_core.messages import HumanMessage
 
-    system_message = SystemMessage(
-        content=[{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
-    )
+    system_message = build_system_message(model, system_prompt)
     structured_model = model.with_structured_output(schema, include_raw=True)
 
     last_error: Any = None

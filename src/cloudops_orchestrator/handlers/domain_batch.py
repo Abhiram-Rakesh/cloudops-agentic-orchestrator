@@ -22,7 +22,11 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     from cloudops_orchestrator.kb.parser import clause_text_index
     from cloudops_orchestrator.kb.retriever import HybridIndexRetriever
     from cloudops_orchestrator.llm.budget import BudgetTracker
-    from cloudops_orchestrator.llm.factory import get_reasoning_model, get_triage_model
+    from cloudops_orchestrator.llm.factory import (
+        get_reasoning_model,
+        get_triage_model,
+        load_llm_api_key,
+    )
     from cloudops_orchestrator.llm.tracing import enable_tracing, flush_tracing
     from cloudops_orchestrator.models.enums import Domain
     from cloudops_orchestrator.policy.config import (
@@ -47,10 +51,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     s3 = get_s3_client(region_name=settings.aws.region)
     bucket = settings.storage.bucket
     ssm = get_ssm_client(region_name=settings.aws.region)
-    anthropic_api_key = ssm.get_parameter(
-        Name=f"{settings.storage.parameter_prefix}/anthropic_api_key",
-        WithDecryption=True,  # gitleaks:allow
-    )["Parameter"]["Value"]
+    anthropic_api_key = load_llm_api_key(
+        settings.llm, ssm, parameter_prefix=settings.storage.parameter_prefix
+    )
     langsmith_api_key = ssm.get_parameter(
         Name=f"{settings.storage.parameter_prefix}/langsmith_api_key",
         WithDecryption=True,  # gitleaks:allow
@@ -87,8 +90,12 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         run_id=run_id,
         settings=settings,
         retriever=retriever,
-        triage_model=get_triage_model(settings.llm, api_key=anthropic_api_key),
-        reasoning_model=get_reasoning_model(settings.llm, api_key=anthropic_api_key),
+        triage_model=get_triage_model(
+            settings.llm, api_key=anthropic_api_key, region_name=settings.aws.region
+        ),
+        reasoning_model=get_reasoning_model(
+            settings.llm, api_key=anthropic_api_key, region_name=settings.aws.region
+        ),
         budget=BudgetTracker(
             config=settings.llm, max_cost_usd_per_run=settings.llm.max_cost_usd_per_run
         ),
