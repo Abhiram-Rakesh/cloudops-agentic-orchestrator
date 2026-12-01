@@ -64,7 +64,7 @@ class ModelPrice(BaseModel):
 class LLMConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    provider: Literal["anthropic"] = "anthropic"
+    provider: Literal["anthropic", "bedrock"] = "anthropic"
     triage_model: str
     reasoning_model: str
     max_cost_usd_per_run: float = 2.0

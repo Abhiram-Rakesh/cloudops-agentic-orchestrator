@@ -1,5 +1,10 @@
 """Anthropic chat model factory: rate-limited, tenacity-retried, cache-aware.
 
+``llm.provider`` is ``anthropic`` (direct API, key from SSM) or ``bedrock``
+(Claude on Amazon Bedrock via ``anthropic.AnthropicBedrock``: IAM-role SigV4
+auth, no API key). Both use ``ChatAnthropic``'s request/response handling, so
+the retry classes below apply to either.
+
 Verified against the installed ``langchain-anthropic==1.7.4`` /
 ``anthropic==1.8.0`` wheels (not a live API call — Hard Rule #2):
 ``ChatAnthropic`` fields are ``model`` (alias of ``model_name``),
@@ -19,6 +24,7 @@ README.md (Troubleshooting) for what still needs a live check.
 from __future__ import annotations
 
 import asyncio
+from functools import cache
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import anthropic
@@ -99,45 +105,111 @@ def get_concurrency_semaphore(config: LLMConfig) -> asyncio.Semaphore:
     return asyncio.Semaphore(config.max_concurrency)
 
 
-def get_triage_model(config: LLMConfig, *, api_key: str | None = None) -> ChatAnthropic:
+def load_llm_api_key(llm: LLMConfig, ssm: Any, *, parameter_prefix: str) -> str | None:
+    """Fetch the Anthropic API key from SSM -- only when that provider is in use.
+
+    Bedrock authenticates through the Lambda's IAM role (SigV4 via the default
+    botocore credential chain), so it needs, and reads, no secret.
+    """
+    if llm.provider != "anthropic":
+        return None
+    value: str = ssm.get_parameter(
+        Name=f"{parameter_prefix}/anthropic_api_key",
+        WithDecryption=True,  # gitleaks:allow
+    )["Parameter"]["Value"]
+    return value
+
+
+@cache
+def _bedrock_chat_class() -> type[ChatAnthropic]:
+    """``ChatAnthropic`` whose HTTP client is the SDK's ``AnthropicBedrock``.
+
+    Same Messages API, tool use, ``cache_control`` blocks and ``anthropic.*``
+    exceptions as the direct API, so retries, structured output and budget
+    accounting are shared. ``_client``/``_async_client`` are overridden (both
+    are ``cached_property`` in the pinned ``langchain-anthropic==1.7.4``), and
+    ``_llm_type`` is changed because that is the documented switch that makes
+    the parent expand ``cache_control`` into block-level breakpoints, the only
+    form Bedrock accepts.
+    """
+    from functools import cached_property
+
     from langchain_anthropic import ChatAnthropic
 
+    class ChatAnthropicBedrock(ChatAnthropic):
+        aws_region: str | None = None
+
+        @property
+        def _llm_type(self) -> str:
+            return "anthropic-bedrock-chat"
+
+        @cached_property
+        def _client(self) -> anthropic.AnthropicBedrock:  # type: ignore[override]
+            return anthropic.AnthropicBedrock(
+                aws_region=self.aws_region, max_retries=0, timeout=REQUEST_TIMEOUT_SECONDS
+            )
+
+        @cached_property
+        def _async_client(self) -> anthropic.AsyncAnthropicBedrock:  # type: ignore[override]
+            return anthropic.AsyncAnthropicBedrock(
+                aws_region=self.aws_region, max_retries=0, timeout=REQUEST_TIMEOUT_SECONDS
+            )
+
+    return ChatAnthropicBedrock
+
+
+def _build_model(
+    config: LLMConfig,
+    model_id: str,
+    max_tokens: int,
+    *,
+    api_key: str | None,
+    region_name: str | None,
+) -> ChatAnthropic:
     # `model`/`max_tokens` are accepted at runtime (verified against the
-    # installed 1.7.4 wheel — ChatAnthropic's fields are named `model` and
-    # `max_tokens` with aliases `model_name`/`max_tokens_to_sample`, and
-    # populate-by-name is enabled), but mypy statically type-checks pydantic
-    # constructors by alias only without the pydantic mypy plugin (not
-    # installed here), hence the ignores.
-    #
-    # api_key defaults to None, which lets ChatAnthropic fall back to the
-    # ANTHROPIC_API_KEY env var -- but nothing in infra/ ever sets that env
-    # var, and no caller fetched this from SSM either (unlike
-    # slack_bot_token/github_token, which both already follow this
-    # fetch-at-runtime pattern). Found live: aggregate's call to this same
-    # factory failed with "Anthropic authentication failed: no API key or
-    # authorization credentials were provided" on the first execution to
-    # ever reach it (see README.md (Troubleshooting)) -- callers must now
-    # pass api_key explicitly.
+    # installed 1.7.4 wheel), but mypy checks pydantic constructors by alias
+    # only without the pydantic mypy plugin, hence the ignores. For the direct
+    # API `api_key` must be passed explicitly: nothing sets ANTHROPIC_API_KEY
+    # as an env var (README.md Troubleshooting) -- see `load_llm_api_key`.
+    if config.provider == "bedrock":
+        return _bedrock_chat_class()(  # type: ignore[call-arg]
+            model=model_id,
+            aws_region=region_name,
+            max_tokens=max_tokens,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            max_retries=0,
+            rate_limiter=get_rate_limiter(config),
+        )
+
+    from langchain_anthropic import ChatAnthropic
+
     return ChatAnthropic(  # type: ignore[call-arg]
-        model=config.triage_model,
+        model=model_id,
         api_key=api_key,  # type: ignore[arg-type]
-        max_tokens=TRIAGE_MAX_TOKENS,
+        max_tokens=max_tokens,
         timeout=REQUEST_TIMEOUT_SECONDS,
         max_retries=0,
         rate_limiter=get_rate_limiter(config),
     )
 
 
-def get_reasoning_model(config: LLMConfig, *, api_key: str | None = None) -> ChatAnthropic:
-    from langchain_anthropic import ChatAnthropic
+def get_triage_model(
+    config: LLMConfig, *, api_key: str | None = None, region_name: str | None = None
+) -> ChatAnthropic:
+    return _build_model(
+        config, config.triage_model, TRIAGE_MAX_TOKENS, api_key=api_key, region_name=region_name
+    )
 
-    return ChatAnthropic(  # type: ignore[call-arg]
-        model=config.reasoning_model,
-        api_key=api_key,  # type: ignore[arg-type]
-        max_tokens=REASONING_MAX_TOKENS,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-        max_retries=0,
-        rate_limiter=get_rate_limiter(config),
+
+def get_reasoning_model(
+    config: LLMConfig, *, api_key: str | None = None, region_name: str | None = None
+) -> ChatAnthropic:
+    return _build_model(
+        config,
+        config.reasoning_model,
+        REASONING_MAX_TOKENS,
+        api_key=api_key,
+        region_name=region_name,
     )
 
 
@@ -151,4 +223,5 @@ __all__ = [
     "get_reasoning_model",
     "get_triage_model",
     "invoke_with_retry",
+    "load_llm_api_key",
 ]

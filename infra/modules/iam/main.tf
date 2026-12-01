@@ -232,9 +232,39 @@ resource "aws_iam_role_policy" "collect" {
   policy = data.aws_iam_policy_document.collect.json
 }
 
+# --- Bedrock LLM access (llm.provider: bedrock) -----------------------------
+# The Lambdas authenticate to Bedrock with their execution role -- no API key.
+# Scoped to exactly the two India inference profiles in config/settings.*.yaml
+# and the foundation models they route to (ap-south-1 / ap-south-2); verified
+# with `aws bedrock get-inference-profile`. Keep in sync with llm.triage_model
+# / llm.reasoning_model when changing models.
+locals {
+  bedrock_llm_models = {
+    "anthropic.claude-haiku-4-5-20251001-v1:0" = "in.anthropic.claude-haiku-4-5-20251001-v1:0"
+    "anthropic.claude-sonnet-5"                = "in.anthropic.claude-sonnet-5"
+  }
+}
+
+data "aws_iam_policy_document" "bedrock_llm" {
+  statement {
+    sid     = "BedrockClaudeInvoke"
+    effect  = "Allow"
+    actions = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    resources = concat(
+      [for profile in values(local.bedrock_llm_models) :
+      "arn:aws:bedrock:${var.region}:${var.account_id}:inference-profile/${profile}"],
+      [for model in keys(local.bedrock_llm_models) :
+      "arn:aws:bedrock:ap-south-1::foundation-model/${model}"],
+      [for model in keys(local.bedrock_llm_models) :
+      "arn:aws:bedrock:ap-south-2::foundation-model/${model}"],
+    )
+  }
+}
+
 # --- domain_batch: KB/cache S3, Titan embeddings (query-time retrieval) ---
 
 data "aws_iam_policy_document" "domain_batch" {
+  source_policy_documents = [data.aws_iam_policy_document.bedrock_llm.json]
   statement {
     effect    = "Allow"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
@@ -276,6 +306,7 @@ resource "aws_iam_role_policy" "domain_batch" {
 # --- aggregate: findings/spend/report, presigned URLs, Slack token --------
 
 data "aws_iam_policy_document" "aggregate" {
+  source_policy_documents = [data.aws_iam_policy_document.bedrock_llm.json]
   statement {
     effect    = "Allow"
     actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"]
@@ -315,6 +346,7 @@ resource "aws_iam_role_policy" "aggregate" {
 # --- action_worker: action/approval/lock/audit + checkpoints, assume executor
 
 data "aws_iam_policy_document" "action_worker" {
+  source_policy_documents = [data.aws_iam_policy_document.bedrock_llm.json]
   statement {
     effect    = "Allow"
     actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query"]

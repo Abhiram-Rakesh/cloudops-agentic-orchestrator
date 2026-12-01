@@ -31,7 +31,7 @@ def _handler(event: dict[str, Any], context: Any, metrics: Any) -> dict[str, Any
     from cloudops_orchestrator.graph.action_graph import ActionGraphDeps, NullRemediator
     from cloudops_orchestrator.integrations.slack_client import WebClientSlackAdapter
     from cloudops_orchestrator.llm.budget import BudgetTracker
-    from cloudops_orchestrator.llm.factory import get_reasoning_model
+    from cloudops_orchestrator.llm.factory import get_reasoning_model, load_llm_api_key
     from cloudops_orchestrator.llm.tracing import enable_tracing, flush_tracing
     from cloudops_orchestrator.policy.config import load_risk_tiers
     from cloudops_orchestrator.report.slack_blocks import render_action_blocks, render_digest_blocks
@@ -70,10 +70,9 @@ def _handler(event: dict[str, Any], context: Any, metrics: Any) -> dict[str, Any
     ]
 
     ssm_for_llm = get_ssm_client(region_name=settings.aws.region)
-    anthropic_api_key = ssm_for_llm.get_parameter(
-        Name=f"{settings.storage.parameter_prefix}/anthropic_api_key",
-        WithDecryption=True,  # gitleaks:allow
-    )["Parameter"]["Value"]
+    anthropic_api_key = load_llm_api_key(
+        settings.llm, ssm_for_llm, parameter_prefix=settings.storage.parameter_prefix
+    )
     langsmith_api_key = ssm_for_llm.get_parameter(
         Name=f"{settings.storage.parameter_prefix}/langsmith_api_key",
         WithDecryption=True,  # gitleaks:allow
@@ -89,7 +88,9 @@ def _handler(event: dict[str, Any], context: Any, metrics: Any) -> dict[str, Any
         finished_at=finished_at,
         domain_results=domain_results,
         findings=findings,
-        summary_model=get_reasoning_model(settings.llm, api_key=anthropic_api_key),
+        summary_model=get_reasoning_model(
+            settings.llm, api_key=anthropic_api_key, region_name=settings.aws.region
+        ),
         summary_model_name=settings.llm.reasoning_model,
         budget=budget,
     )

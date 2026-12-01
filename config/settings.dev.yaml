@@ -14,9 +14,9 @@ storage:
 orchestration:
   max_groups_per_batch: 12
 llm:
-  provider: anthropic
-  triage_model: claude-haiku-4-5-20251001
-  reasoning_model: claude-sonnet-5
+  provider: bedrock # anthropic | bedrock -- bedrock uses the Lambda IAM role, no API key
+  triage_model: in.anthropic.claude-haiku-4-5-20251001-v1:0
+  reasoning_model: in.anthropic.claude-sonnet-5
   max_cost_usd_per_run: 2.0
   max_cost_usd_per_month: 15.0
   requests_per_minute: 30
@@ -24,8 +24,13 @@ llm:
   masking: true
   response_cache: true
   prices_per_mtok:
+    # Keyed by the exact model string above. Base Anthropic list prices; regional
+    # ("in.") profiles may carry a Bedrock premium -- unverified, so the budget
+    # guard could under-count by up to that premium. Check the Bedrock pricing page.
     claude-haiku-4-5-20251001: { in: 1.0, out: 5.0 }
     claude-sonnet-5: { in: 3.0, out: 15.0 }
+    in.anthropic.claude-haiku-4-5-20251001-v1:0: { in: 1.0, out: 5.0 }
+    in.anthropic.claude-sonnet-5: { in: 3.0, out: 15.0 }
 kb:
   index_uri: "s3://${ARTIFACT_BUCKET}/kb/index/sop_index.json.gz"
   query_embeddings: titan # titan | none
